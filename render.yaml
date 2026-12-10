@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: notecraft-payment-api
+    runtime: python
+    plan: starter
+    rootDir: .
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn payment_service:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    disk:
+      name: notecraft-payment-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.10
+      - key: PAYMENT_DB_PATH
+        value: /var/data/payments.db
+      - key: FRONTEND_URL
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false

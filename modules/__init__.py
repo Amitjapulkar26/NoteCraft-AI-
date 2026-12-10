@@ -1,0 +1,1 @@
+"""NoteCraft AI application modules."""

@@ -464,8 +464,11 @@ def _setting(name: str, default: str = "") -> str:
         value = ""
     return str(value or os.getenv(name, default)).strip()
 
-PAYMENT_API_URL = _setting("PAYMENT_API_URL", "http://localhost:8001").rstrip("/")
-PAYMENTS_ENABLED = _setting("PAYMENTS_ENABLED", "false").lower() == "true"
+PAYMENT_API_URL = _setting(
+    "PAYMENT_API_URL", "https://notecraft-ai-payment-api.onrender.com"
+).rstrip("/")
+# Fail closed: payment is required unless preview mode is explicitly enabled.
+PAYMENTS_ENABLED = _setting("PAYMENTS_ENABLED", "true").lower() == "true"
 returned_order_id = st.query_params.get("payment_order_id", "")
 if returned_order_id:
     try:
@@ -700,6 +703,31 @@ st.markdown('<div class="section-caption">Your selected output language controls
 extra_instructions = st.text_input("Extra instructions (optional)", placeholder="Example: Focus on definitions, diagrams to draw, and university exam questions.", key="extra_instructions")
 
 def run_note_generation() -> None:
+    # Enforce payment at the generation function itself. UI button checks alone
+    # are insufficient because every generation path must pass this validation.
+    if PAYMENTS_ENABLED:
+        order_id = str(st.session_state.get("payment_order_id", "")).strip()
+        if not st.session_state.get("payment_credit") or not order_id:
+            st.error("Payment required. Complete the ₹10 Razorpay checkout before generating notes.")
+            return
+        try:
+            verified = requests.get(
+                f"{PAYMENT_API_URL}/api/orders/{order_id}", timeout=15
+            )
+            verified.raise_for_status()
+            order_data = verified.json()
+            if not (
+                order_data.get("status") == "paid"
+                and int(order_data.get("amount", 0)) == 1000
+                and str(order_data.get("currency", "")).upper() == "INR"
+            ):
+                st.session_state.payment_credit = False
+                st.error("Payment could not be verified as a paid ₹10 INR order. Notes were not generated.")
+                return
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            st.error(f"Payment verification failed. Notes were not generated: {exc}")
+            return
+
     transcript_text = st.session_state.transcript.strip()
     if not transcript_text:
         st.error("Add a YouTube transcript or paste lecture text first.")
@@ -723,8 +751,10 @@ def run_note_generation() -> None:
             st.info("Check the selected AI provider, API key or local Ollama connection. Language quality depends on the selected model; review generated notes before studying.")
 
 if st.button("✨ Generate my study notes", type="primary", use_container_width=True):
-    if not st.session_state.transcript.strip() or len(st.session_state.transcript.strip()) < 80:
-        run_note_generation()
+    if not st.session_state.transcript.strip():
+        st.error("Add a YouTube transcript or paste lecture text first.")
+    elif len(st.session_state.transcript.strip()) < 80:
+        st.error("The transcript is too short. Add at least a few sentences of lecture content.")
     elif PAYMENTS_ENABLED and not st.session_state.payment_credit:
         try:
             # The payment API creates a fixed ₹10 INR order and accepts no request body.

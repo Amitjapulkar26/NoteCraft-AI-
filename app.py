@@ -7,6 +7,7 @@ import requests
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import urljoin
 
 import streamlit as st
 from reportlab.lib import colors
@@ -463,21 +464,27 @@ def _setting(name: str, default: str = "") -> str:
         value = ""
     return str(value or os.getenv(name, default)).strip()
 
-PAYMENT_API_URL = _setting("PAYMENT_API_URL", "http://localhost:8000").rstrip("/")
+PAYMENT_API_URL = _setting("PAYMENT_API_URL", "http://localhost:8001").rstrip("/")
 PAYMENTS_ENABLED = _setting("PAYMENTS_ENABLED", "false").lower() == "true"
 returned_order_id = st.query_params.get("payment_order_id", "")
 if returned_order_id:
     try:
         payment_status = requests.get(f"{PAYMENT_API_URL}/api/orders/{returned_order_id}", timeout=12)
         payment_status.raise_for_status()
-        if payment_status.json().get("status") == "paid":
+        status_data = payment_status.json()
+        if (
+            status_data.get("status") == "paid"
+            and status_data.get("amount") == 1000
+            and status_data.get("currency") == "INR"
+        ):
             st.session_state.payment_credit = True
             st.session_state.payment_order_id = returned_order_id
             st.session_state.payment_checkout_url = ""
             st.query_params.clear()
-            st.toast("Payment verified. Your notebook generation is unlocked.", icon="✅")
+            st.toast("Payment verified. One notebook generation is unlocked.", icon="✅")
         else:
-            st.error("Payment has not been verified yet. Do not pay again; refresh this page in a moment.")
+            st.session_state.payment_credit = False
+            st.error("Payment is not verified as a captured ₹10 INR order. Do not pay again yet; refresh and check the order status.")
     except requests.RequestException as exc:
         st.error(f"Could not confirm payment status with the payment server: {exc}")
 
@@ -720,11 +727,16 @@ if st.button("✨ Generate my study notes", type="primary", use_container_width=
         run_note_generation()
     elif PAYMENTS_ENABLED and not st.session_state.payment_credit:
         try:
-            order_response = requests.post(f"{PAYMENT_API_URL}/api/orders", json={"purpose": "notebook"}, timeout=20)
+            # The payment API creates a fixed ₹10 INR order and accepts no request body.
+            order_response = requests.post(f"{PAYMENT_API_URL}/api/orders", timeout=20)
             order_response.raise_for_status()
             order_data = order_response.json()
-            st.session_state.payment_order_id = order_data["order_id"]
-            st.session_state.payment_checkout_url = f"{PAYMENT_API_URL}{order_data['checkout_url']}"
+            order_id = str(order_data.get("order_id", "")).strip()
+            checkout_path = str(order_data.get("checkout_url", "")).strip()
+            if not order_id or not checkout_path:
+                raise ValueError("Payment server returned an incomplete order response.")
+            st.session_state.payment_order_id = order_id
+            st.session_state.payment_checkout_url = urljoin(f"{PAYMENT_API_URL}/", checkout_path.lstrip("/"))
             st.warning("Your secure checkout is ready. Complete payment before generating notes.")
             st.link_button("Open secure Razorpay checkout · ₹10", st.session_state.payment_checkout_url, use_container_width=True)
         except requests.RequestException as exc:
@@ -812,6 +824,10 @@ if st.session_state.notes:
     if st.button("＋ Start a new notebook", use_container_width=True):
         for key in ["transcript", "notes", "video_url", "subject", "generated_at", "source_type", "notes_language"]:
             st.session_state[key] = ""
+        # A paid credit is for exactly one generated notebook; never carry it into a new notebook.
+        st.session_state.payment_credit = False
+        st.session_state.payment_order_id = ""
+        st.session_state.payment_checkout_url = ""
         st.rerun()
 else:
     st.markdown(
